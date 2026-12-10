@@ -1,0 +1,56 @@
+{
+  "page_size": {
+    "description": "鱼库每页收藏数量",
+    "type": "int",
+    "default": 8,
+    "hint": "允许 4～20；默认每张图片展示 8 条独立收藏。"
+  },
+  "font_path": {
+    "description": "中文字体文件路径",
+    "type": "string",
+    "default": "",
+    "hint": "留空自动查找微软雅黑、思源黑体等本地中文字体；也可指定 ttf 或 ttc 文件。"
+  },
+  "egg_image_path": {
+    "description": "阿绫彩蛋卡片的底图",
+    "type": "string",
+    "default": "C:\\Users\\Administrator\\Pictures\\94AC98830EBB572337A99BBA1FA9CAE4.jpg",
+    "hint": "彩蛋卡片不再画手绘头像，改用这张图片铺底并自动居中裁切；留空或文件不存在时退回手绘样式。"
+  },
+  "bun_image_path": {
+    "description": "天依的小笼包头像图片",
+    "type": "string",
+    "default": "C:\\Users\\Administrator\\Pictures\\xiaolongbao.png",
+    "hint": "小笼包卡片的圆形头像改用这张图片并居中裁切；留空或文件不存在时退回手绘小笼包。"
+  },
+  "bun_background": {
+    "description": "天依的小笼包卡片背景色",
+    "type": "string",
+    "default": "#66ccff",
+    "hint": "十六进制颜色，例如 #66ccff；格式不正确时使用 #66ccff。"
+  },
+  "catch_background_path": {
+    "description": "摸鱼结果卡的背景图",
+    "type": "string",
+    "default": "C:\\Users\\Administrator\\Pictures\\94AC98830EBB572337A99BBA1FA9CAE4.jpg",
+    "hint": "摸到彩蛋时那张结果卡用这张图铺底并自动加浅色蒙版；留空或读不到时用原渐变底色。"
+  },
+  "use_llm_description": {
+    "description": "用 LLM 生成摸鱼文案",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，除作者手写的几句外，摸到鱼时的说明由当前会话的对话模型实时生成；关闭或调用失败时使用内置文案。"
+  },
+  "llm_description_timeout": {
+    "description": "LLM 生成文案的超时秒数",
+    "type": "int",
+    "default": 20,
+    "hint": "超时或报错会退回内置文案，不影响正常出图。"
+  },
+  "rainbow_background_path": {
+    "description": "炫彩排行榜背景图",
+    "type": "string",
+    "default": "C:\\Users\\Administrator\\Pictures\\D20F9859D8B5A6D9F3A1A78C181C6229.jpg",
+    "hint": "排行榜整张图用这张图片铺底，并加一层浅色蒙版保证文字可读；留空或读不到时用原粉色渐变。"
+  }
+}
