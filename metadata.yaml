@@ -4,6 +4,6 @@ short_desc: 摸鱼抽取、真实尺寸、五色星级与分页图片鱼库。
 category: entertainment
 desc: 68% 摸到概率，九种收获和白蓝紫金炫彩独立星级；逐条收藏并按北京时间生成个人图片鱼库。
 help: 发送“摸鱼”抽取，发送“鱼库”或“鱼库 2”查看收藏，发送“摸鱼帮助”查看玩法。
-version: 1.5.8
+version: 1.5.9
 author: Local
 astrbot_version: ">=4.25.0"

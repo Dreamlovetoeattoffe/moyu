@@ -98,7 +98,7 @@ class AlingFishingPlugin(Star):
         self.bun_background = _hex_color(background, DEFAULT_BUN_BACKGROUND)
         backdrop = config.get("catch_background_path", DEFAULT_EGG_IMAGE)
         self.catch_background = "" if backdrop is None else str(backdrop).strip()
-        self.use_llm_description = bool(config.get("use_llm_description", True))
+        self.use_llm_description = bool(config.get("use_llm_description", False))
         self.llm_timeout = float(config.get("llm_description_timeout", 4))
         rainbow = config.get("rainbow_background_path", DEFAULT_RAINBOW_BACKGROUND)
         self.rainbow_background = "" if rainbow is None else str(rainbow).strip()

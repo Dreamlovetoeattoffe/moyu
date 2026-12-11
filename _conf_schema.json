@@ -44,8 +44,8 @@
   "use_llm_description": {
     "description": "用 LLM 生成摸鱼文案",
     "type": "bool",
-    "default": true,
-    "hint": "开启后，除作者手写的几句外，摸到鱼时的说明由当前会话的对话模型实时生成；关闭或调用失败时使用内置文案。"
+    "default": false,
+    "hint": "默认关闭，全部使用内置文案；开启后，除作者手写的几句外，摸到鱼时的说明由当前会话的对话模型实时生成，调用失败时仍使用内置文案。"
   },
   "llm_description_timeout": {
     "description": "LLM 生成文案的超时秒数",

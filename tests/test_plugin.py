@@ -303,6 +303,7 @@ async def test_author_written_replies_skip_the_llm(plugin):
 async def test_generated_species_ask_the_llm_for_one_line(plugin):
     from astrbot_plugin_aling_fishing.game import SPECIES_BY_KEY, Draw
 
+    plugin.use_llm_description = True
     provider = FakeProvider("  这条鲫鱼滑溜溜的，手感不错。 ")
     plugin.context.provider = provider
     with (
@@ -331,6 +332,7 @@ async def test_generated_species_ask_the_llm_for_one_line(plugin):
 async def test_generated_line_keeps_two_short_lines_and_drops_quotes(plugin):
     from astrbot_plugin_aling_fishing.game import Draw
 
+    plugin.use_llm_description = True
     provider = FakeProvider('“摸到了鲫鱼，小小一条\n带回去养着吧~”')
     plugin.context.provider = provider
     with (
@@ -444,6 +446,7 @@ async def test_cast_cooldown_blocks_a_second_cast_within_one_second(plugin):
 async def test_repeated_species_reuses_the_cached_line(plugin):
     from astrbot_plugin_aling_fishing.game import Draw
 
+    plugin.use_llm_description = True
     provider = FakeProvider("这条鲫鱼滑溜溜的。")
     plugin.context.provider = provider
     with (
@@ -466,6 +469,7 @@ async def test_repeated_species_reuses_the_cached_line(plugin):
 async def test_cache_is_keyed_by_species_and_stars(plugin):
     from astrbot_plugin_aling_fishing.game import Draw
 
+    plugin.use_llm_description = True
     provider = FakeProvider("一句话。")
     plugin.context.provider = provider
     with patch(
@@ -492,6 +496,33 @@ def test_line_cache_is_bounded_per_key():
         bucket.append(f"第{index}句")
     assert module.LINE_CACHE_PER_KEY == 3
     assert module.LINE_CACHE_KEYS == 500
+
+
+def test_llm_description_is_off_by_default():
+    module = importlib.import_module("astrbot_plugin_aling_fishing.main")
+    plugin = module.AlingFishingPlugin(FakeContext(), {})
+    assert plugin.use_llm_description is False
+
+
+@pytest.mark.asyncio
+async def test_default_uses_the_builtin_line_without_the_model(plugin):
+    from astrbot_plugin_aling_fishing.game import SPECIES_BY_KEY, Draw
+
+    provider = FakeProvider("不该出现")
+    plugin.context.provider = provider
+    with (
+        patch(
+            "astrbot_plugin_aling_fishing.storage.draw_catch",
+            return_value=Draw("crucian", 220, 2),
+        ),
+        patch(
+            "astrbot_plugin_aling_fishing.main.render_catch",
+            return_value=b"card",
+        ) as renderer,
+    ):
+        await invoke(plugin, FakeEvent())
+    assert provider.calls == []
+    assert renderer.call_args.args[4] == SPECIES_BY_KEY["crucian"].reply
 
 
 def test_cast_interval_defaults_to_one_second_and_reads_config():
