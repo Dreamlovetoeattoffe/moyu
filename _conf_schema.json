@@ -5,6 +5,12 @@
     "default": 8,
     "hint": "允许 4～20；默认每张图片展示 8 条独立收藏。"
   },
+  "cast_interval": {
+    "description": "摸鱼冷却（秒）",
+    "type": "int",
+    "default": 1,
+    "hint": "同一用户两次摸鱼的最短间隔，默认 1 秒；填 0 表示不限制。"
+  },
   "font_path": {
     "description": "中文字体文件路径",
     "type": "string",
@@ -44,7 +50,7 @@
   "llm_description_timeout": {
     "description": "LLM 生成文案的超时秒数",
     "type": "int",
-    "default": 20,
+    "default": 4,
     "hint": "超时或报错会退回内置文案，不影响正常出图。"
   },
   "rainbow_background_path": {

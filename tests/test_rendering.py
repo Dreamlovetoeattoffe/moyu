@@ -153,9 +153,11 @@ def test_catch_card_clamps_stars_and_falls_back_for_unknown_rarity():
         == baseline.tobytes()
     )
     assert (
-        decode(render_catch("草鱼", "白", 9, "体长 40.0 cm", "摸到了草鱼", FONT))
+        decode(render_catch("草鱼", "白", 99, "体长 40.0 cm", "摸到了草鱼", FONT))
         .tobytes()
-        == decode(render_catch("草鱼", "白", 5, "体长 40.0 cm", "摸到了草鱼", FONT)).tobytes()
+        == decode(
+            render_catch("草鱼", "白", 8, "体长 40.0 cm", "摸到了草鱼", FONT)
+        ).tobytes()
     )
 
 
@@ -285,6 +287,19 @@ def test_rainbow_board_rejects_too_many_rows():
     }
     with pytest.raises(ValueError):
         render_rainbow_board("aiocqhttp", board, "阿绫", FONT)
+
+
+def test_catch_chip_hides_the_star_cap():
+    from astrbot_plugin_aling_fishing.rendering import render_catch
+
+    three = decode(render_catch("草鱼", "蓝", 3, "体长 60.0 cm", "摸到了草鱼", FONT))
+    eight = decode(render_catch("草鱼", "蓝", 8, "体长 60.0 cm", "摸到了草鱼", FONT))
+    # Both cards are the same size; only the earned stars are painted.
+    assert three.size == eight.size
+    band_y = 196 + 52
+    left = three.crop((56, band_y - 30, 300, band_y + 30))
+    left_eight = eight.crop((56, band_y - 30, 300, band_y + 30))
+    assert left.tobytes() != left_eight.tobytes()
 
 
 def test_catch_card_can_use_a_solid_plate_colour():

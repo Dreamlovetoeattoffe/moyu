@@ -4,13 +4,25 @@ import random
 import re
 from dataclasses import dataclass
 
-from .species import FIXED_MAX_RARITY, SPECIAL_WEIGHTS, SPECIES_ROWS, TIERS
+from .species import (
+    FIXED_MAX_RARITY,
+    PRICE_TIERS,
+    SPECIAL_WEIGHTS,
+    SPECIES_ROWS,
+    TIERS,
+)
 
-COMMAND_PATTERN = r"\A/?(?:摸鱼|鱼库|炫彩排行|炫彩榜)(?:帮助)?(?:[ \t]+[^\r\n]*)?\Z"
+COMMAND_PATTERN = (
+    r"\A/?(?:摸鱼|鱼库|炫彩排行|炫彩榜|体重排行|体重榜)"
+    r"(?:帮助)?(?:[ \t]+[^\r\n]*)?\Z"
+)
 PAGE_SIZE = 8
 MAX_PAGE = 1_000_000
 RAINBOW_DEFAULT = 10
 RAINBOW_MAX = 50
+RAINBOW_COMMANDS = {"炫彩排行", "炫彩榜"}
+WEIGHT_COMMANDS = {"体重排行", "体重榜"}
+ALL_COMMANDS = {"摸鱼", "鱼库"} | RAINBOW_COMMANDS | WEIGHT_COMMANDS
 
 TIER_REPLIES = {
     "白": "摸到了{name}，小小一条也挺可爱。",
@@ -20,11 +32,94 @@ TIER_REPLIES = {
     "炫彩": "摸到了{name}，这条够吹一年。",
 }
 TIER_RANK = {"白": 1, "蓝": 2, "紫": 3, "金": 4, "炫彩": 5}
+# 品质决定星级上限，星级不影响品质。
+TIER_MAX_STARS = {"白": 3, "蓝": 5, "紫": 6, "金": 7, "炫彩": 8}
+MAX_STARS = max(TIER_MAX_STARS.values())
+QUALITIES = ("白", "蓝", "紫", "金", "炫彩")
+
+# 体重按 W(g) = a × 体长(cm)³ 估算，a 随体型调整。
+DEFAULT_WEIGHT_A = 0.012
+WEIGHT_A_OVERRIDES = {
+    # 细长型
+    "hairtail": 0.002,
+    "eel": 0.0018,
+    "conger": 0.0022,
+    "oarfish": 0.0025,
+    "sawbelly": 0.0025,
+    "anchovy": 0.006,
+    "icefish": 0.004,
+    "sardine": 0.008,
+    "baitiao": 0.007,
+    "maisui": 0.008,
+    # 扁平或圆胖型
+    "silver_pomfret": 0.022,
+    "pomfret": 0.022,
+    "flounder": 0.02,
+    "halibut": 0.02,
+    "tonguefish": 0.012,
+    "crucian": 0.018,
+    "bream": 0.02,
+    "carp": 0.016,
+    "grass_carp": 0.014,
+    "bighead_carp": 0.016,
+    "silver_carp": 0.012,
+    "catfish": 0.01,
+    "giant_catfish": 0.01,
+    "snakehead": 0.012,
+    "puffer": 0.025,
+    # 大型海鱼
+    "whale_shark": 0.013,
+    "basking_shark": 0.011,
+    "megamouth": 0.012,
+    "bluefin_tuna": 0.02,
+    "tuna": 0.018,
+    "bigeye_tuna": 0.018,
+    "swordfish": 0.012,
+    "sailfish": 0.008,
+    "manta": 0.012,
+    "stingray": 0.012,
+    "chinese_paddlefish": 0.01,
+    "chinese_sturgeon": 0.01,
+    "kaluga": 0.011,
+    "dabry_sturgeon": 0.01,
+    "hybrid_sturgeon": 0.012,
+}
+# 隐藏款：彩蛋不计体重，小笼包固定 712 吨。
+NO_WEIGHT_KEYS = frozenset({"egg"})
+FIXED_WEIGHT_G = {"bun": 712_000_000}
+
+
+def weight_for(species, size_mm):
+    """Estimate a plausible weight in grams for this catch."""
+    if species.key in NO_WEIGHT_KEYS:
+        return None
+    if species.key in FIXED_WEIGHT_G:
+        return FIXED_WEIGHT_G[species.key]
+    if size_mm is None:
+        return None
+    length_cm = size_mm / 10
+    factor = WEIGHT_A_OVERRIDES.get(species.key, DEFAULT_WEIGHT_A)
+    return max(1, round(factor * length_cm**3))
+
+
+def format_weight(weight_g) -> str:
+    if not weight_g:
+        return "不计体重"
+    if weight_g >= 1_000_000:
+        return f"{weight_g / 1_000_000:.2f} 吨"
+    if weight_g >= 1000:
+        return f"{weight_g / 1000:.2f} kg"
+    return f"{weight_g} g"
 
 
 def species_tier_rank(key) -> int:
     species = SPECIES_BY_KEY.get(key)
     return TIER_RANK.get(species.tier, 0) if species else 0
+
+
+def quality_keys(quality) -> tuple[str, ...]:
+    """Species keys belonging to one quality tier."""
+    return tuple(s.key for s in SPECIES if s.tier == quality)
 
 
 @dataclass(frozen=True)
@@ -33,13 +128,9 @@ class Rarity:
     name: str
 
 
-RARITIES = (
-    Rarity(1, "白"),
-    Rarity(2, "蓝"),
-    Rarity(3, "紫"),
-    Rarity(4, "金"),
-    Rarity(5, "炫彩"),
-)
+def rarity_of(species, stars) -> Rarity:
+    """Stars carry the count; the name always comes from the species quality."""
+    return Rarity(int(stars), species.tier if species else "白")
 
 
 @dataclass(frozen=True)
@@ -60,7 +151,8 @@ class Species:
 def _build_species():
     table = []
     for key, name, low, high, tier, measurement, reply in SPECIES_ROWS:
-        min_stars, max_stars, tier_weight = TIERS[tier]
+        tier = PRICE_TIERS.get(key, tier)
+        tier_weight = TIERS[tier][2]
         weight = SPECIAL_WEIGHTS.get(key, tier_weight)
         table.append(
             Species(
@@ -71,8 +163,8 @@ def _build_species():
                 high,
                 measurement,
                 tier,
-                min_stars,
-                max_stars,
+                1,
+                TIER_MAX_STARS[tier],
                 weight,
                 custom_reply=reply is not None,
             )
@@ -86,15 +178,14 @@ TOTAL_WEIGHT = sum(species.weight for species in SPECIES)
 
 
 def stars_for_size(species: Species, size_mm: int) -> int:
-    """Map a size inside the species range onto its star band."""
+    """Map a size inside the species range onto its quality star cap."""
+    cap = species.max_stars
     if species.minimum_mm is None or species.maximum_mm is None:
-        return 5
+        return cap
     span = species.maximum_mm - species.minimum_mm
     position = 0.0 if span <= 0 else (size_mm - species.minimum_mm) / span
     position = min(1.0, max(0.0, position))
-    stars = 1 + int(position * 5)
-    stars = min(5, max(1, stars))
-    return min(species.max_stars, max(species.min_stars, stars))
+    return min(cap, max(1, 1 + int(position * cap)))
 
 
 def format_size(species: Species, size_mm: int | None) -> str:
@@ -108,14 +199,23 @@ class Draw:
     species_key: str | None = None
     size_mm: int | None = None
     rarity_stars: int | None = None
+    weight_g: int | None = None
 
     @property
     def species(self) -> Species | None:
         return SPECIES_BY_KEY[self.species_key] if self.species_key else None
 
     @property
+    def quality(self) -> str | None:
+        species = self.species
+        return species.tier if species else None
+
+    @property
     def rarity(self) -> Rarity | None:
-        return RARITIES[self.rarity_stars - 1] if self.rarity_stars else None
+        species = self.species
+        if species is None or not self.rarity_stars:
+            return None
+        return rarity_of(species, self.rarity_stars)
 
     def reply(self) -> str:
         species, rarity = self.species, self.rarity
@@ -123,7 +223,8 @@ class Draw:
             return "什么也没有摸到"
         return (
             f"{species.reply}\n"
-            f"{format_size(species, self.size_mm)}｜{rarity.name} · {'★' * rarity.stars}\n"
+            f"{format_size(species, self.size_mm)} · {format_weight(self.weight_g)}"
+            f"｜{rarity.name} · {'★' * rarity.stars}\n"
             "已收入鱼库，发送「鱼库」查看收藏"
         )
 
@@ -144,10 +245,12 @@ def draw_catch(rng=None) -> Draw:
     rng = rng or random.SystemRandom()
     species = pick_species(rng.randint(1, TOTAL_WEIGHT))
     if species.minimum_mm is None or species.maximum_mm is None:
-        return Draw(species.key, None, 5)
+        return Draw(species.key, None, species.max_stars, weight_for(species, None))
     size = rng.randint(species.minimum_mm, species.maximum_mm)
-    stars = 5 if is_fixed_max(species) else stars_for_size(species, size)
-    return Draw(species.key, size, stars)
+    stars = (
+        species.max_stars if is_fixed_max(species) else stars_for_size(species, size)
+    )
+    return Draw(species.key, size, stars, weight_for(species, size))
 
 
 def is_fixed_max(species: Species) -> bool:
@@ -171,9 +274,7 @@ def parse_command(text: str) -> Command | None:
     help_suffix = command.endswith("帮助") and len(command) > 2
     if help_suffix:
         command = command[:-2]
-    if command in {"摸鱼", "鱼库", "炫彩排行", "炫彩榜"} and (
-        help_suffix or argument == "帮助"
-    ):
+    if command in ALL_COMMANDS and (help_suffix or argument == "帮助"):
         if argument and argument != "帮助":
             raise ValueError("发送「摸鱼帮助」查看玩法，不需要再加参数")
         return Command("help")
@@ -181,15 +282,17 @@ def parse_command(text: str) -> Command | None:
         if argument:
             raise ValueError("直接发送「摸鱼」即可，发送「摸鱼帮助」查看玩法")
         return Command("cast")
-    if command in {"炫彩排行", "炫彩榜"}:
+    if command in RAINBOW_COMMANDS or command in WEIGHT_COMMANDS:
+        example = "炫彩排行" if command in RAINBOW_COMMANDS else "体重榜"
         if argument and (
             len(argument) > 2 or not argument.isascii() or not argument.isdecimal()
         ):
-            raise ValueError("人数请填 1～50 的整数，例如「炫彩排行 10」")
+            raise ValueError(f"人数请填 1～50 的整数，例如「{example} 10」")
         limit = int(argument) if argument else RAINBOW_DEFAULT
         if not 1 <= limit <= RAINBOW_MAX:
-            raise ValueError(f"排行榜人数须为 1～{RAINBOW_MAX}，例如「炫彩排行 10」")
-        return Command("rainbow", limit=limit)
+            raise ValueError(f"排行榜人数须为 1～{RAINBOW_MAX}，例如「{example} 10」")
+        action = "rainbow" if command in RAINBOW_COMMANDS else "weight"
+        return Command(action, limit=limit)
     if argument and (
         len(argument) > 7 or not argument.isascii() or not argument.isdecimal()
     ):
@@ -236,6 +339,7 @@ def help_sections(page_size=PAGE_SIZE):
             (
                 "发送「摸鱼」摸一次：68% 摸到东西，32% 空手。",
                 "摸到后会显示原话、实测尺寸和星级，并自动收入鱼库。",
+                "每次摸鱼有 1 秒冷却，摸太快会提醒你先歇一下。",
                 "也支持 /摸鱼，整句匹配，不用唤醒词。",
             ),
         ),
@@ -250,9 +354,10 @@ def help_sections(page_size=PAGE_SIZE):
         (
             "星级与体长",
             (
-                "一共约一百种鱼，每种都有自己的等级上限。",
+                "一共约一百种鱼，品质按现实价位从白到炫彩分五档。",
                 "同一种里，摸到的越长星级越高；小个头只能拿到低星。",
-                "白 ★、蓝 ★★、紫 ★★★、金 ★★★★、炫彩 ★★★★★。",
+                "星级上限：白 3、蓝 5、紫 6、金 7、炫彩 8。",
+                "星级只代表这条鱼的大小，不改变它的品质。",
             ),
         ),
         (
@@ -267,13 +372,27 @@ def help_sections(page_size=PAGE_SIZE):
             (
                 "「炫彩排行」查看本平台摸到炫彩最多的人，默认前 10 名。",
                 "「炫彩排行 20」指定人数，范围 1～50；也会显示你自己排第几。",
-                "榜上会列出每个人摸到过哪些炫彩鱼，以及各自条数。",
+                "条数相同的人名次并列，先摸到的那个人排在前面。",
+            ),
+        ),
+        (
+            "体重榜",
+            (
+                "「体重榜」按每个人最重的一条鱼排名，默认前 10 名。",
+                "每人只显示最重的那一条，不会列出多条；同重量按先摸到的靠前。",
+            ),
+        ),
+        (
+            "体重",
+            (
+                "每种鱼按体长估算体重，越长越重。",
+                "个别收藏不计体重，或者按固定重量计算。",
             ),
         ),
         (
             "神秘大奖",
             (
-                "偶尔会有神秘大奖上钩，摸到就是最高的炫彩 ★★★★★。",
+                "偶尔会有神秘大奖上钩，摸到就是该品质的最高星级。",
                 "至于里面是什么，就等你自己摸出来啦。",
             ),
         ),

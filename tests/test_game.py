@@ -5,9 +5,10 @@ from collections import Counter
 import pytest
 
 from astrbot_plugin_aling_fishing.game import (
-    RARITIES,
+    MAX_STARS,
     SPECIES,
     SPECIES_BY_KEY,
+    TIER_MAX_STARS,
     TOTAL_WEIGHT,
     Draw,
     draw_catch,
@@ -15,7 +16,6 @@ from astrbot_plugin_aling_fishing.game import (
     pick_species,
     stars_for_size,
 )
-from astrbot_plugin_aling_fishing.species import TIERS
 
 
 class Rolls:
@@ -35,10 +35,12 @@ def test_table_holds_about_one_hundred_species_with_unique_keys_and_names():
     assert TOTAL_WEIGHT == sum(species.weight for species in SPECIES)
 
 
-def test_every_species_uses_its_tier_band_and_a_positive_range():
+def test_every_species_uses_its_tier_cap_and_a_positive_range():
     for species in SPECIES:
-        minimum, maximum, _ = TIERS[species.tier]
-        assert (species.min_stars, species.max_stars) == (minimum, maximum)
+        assert (species.min_stars, species.max_stars) == (
+            1,
+            TIER_MAX_STARS[species.tier],
+        )
         assert species.reply.strip()
         if species.minimum_mm is None:
             assert species.maximum_mm is None
@@ -66,11 +68,12 @@ def test_smallest_catch_lands_on_the_lowest_allowed_star():
         assert stars_for_size(species, species.minimum_mm) == species.min_stars
 
 
-def test_only_the_top_tiers_can_reach_five_stars():
-    five_star_species = {s.key for s in SPECIES if s.max_stars == 5}
-    assert "egg" in five_star_species and "bun" in five_star_species
-    assert all(SPECIES_BY_KEY[key].tier in {"金", "炫彩"} for key in five_star_species)
-    assert any(species.max_stars <= 2 for species in SPECIES)
+def test_quality_caps_grow_from_three_to_eight_stars():
+    assert TIER_MAX_STARS == {"白": 3, "蓝": 5, "紫": 6, "金": 7, "炫彩": 8}
+    assert MAX_STARS == 8
+    assert {s.tier for s in SPECIES} == set(TIER_MAX_STARS)
+    assert all(s.max_stars == TIER_MAX_STARS[s.tier] for s in SPECIES)
+    assert any(species.max_stars == 3 for species in SPECIES)
 
 
 def test_weight_table_is_reachable_and_monotonic():
@@ -101,18 +104,19 @@ def test_draw_uses_the_size_for_stars():
     assert smallest.rarity_stars == carp.min_stars
     largest = draw_catch(Rolls(base, carp.maximum_mm))
     assert largest.rarity_stars == carp.max_stars
-    assert largest.rarity.name == RARITIES[carp.max_stars - 1].name
+    assert largest.rarity.name == carp.tier
 
 
-def test_fixed_collectibles_always_arrive_at_five_stars():
+def test_fixed_collectibles_always_arrive_at_full_stars():
     for key in ("egg", "bun"):
         species = SPECIES_BY_KEY[key]
         index = SPECIES.index(species)
         roll = 1 + sum(s.weight for s in SPECIES[:index])
         result = draw_catch(Rolls(roll, 48) if key == "bun" else Rolls(roll))
         assert result.species_key == key
-        assert result.rarity_stars == 5
-        assert "炫彩 · ★★★★★" in result.reply()
+        assert result.rarity_stars == species.max_stars == 8
+        assert "炫彩 · ★★★★★★★★" in result.reply()
+        assert "/8" not in result.reply()
 
 
 def test_miss_is_recorded_without_species():
@@ -165,6 +169,38 @@ def test_rainbow_limit_must_be_in_range(text):
 def test_rainbow_help_variants():
     for text in ("炫彩排行帮助", "炫彩榜帮助", "炫彩排行 帮助"):
         assert parse_command(text).action == "help"
+
+
+def test_weight_rules_for_special_collectibles_and_growth():
+    from astrbot_plugin_aling_fishing.game import (
+        FIXED_WEIGHT_G,
+        format_weight,
+        weight_for,
+    )
+
+    egg = SPECIES_BY_KEY["egg"]
+    bun = SPECIES_BY_KEY["bun"]
+    assert weight_for(egg, None) is None
+    assert format_weight(None) == "不计体重"
+    assert weight_for(bun, 48) == FIXED_WEIGHT_G["bun"] == 712_000_000
+    assert format_weight(712_000_000) == "712.00 吨"
+    assert format_weight(12_000_000) == "12.00 吨"
+
+    carp = SPECIES_BY_KEY["carp"]
+    small = weight_for(carp, carp.minimum_mm)
+    large = weight_for(carp, carp.maximum_mm)
+    assert 0 < small < large
+    assert format_weight(small).endswith(("g", "kg"))
+
+
+def test_weight_commands_parse():
+    for text in ("体重榜", "体重排行", "/体重榜 5"):
+        assert parse_command(text).action == "weight"
+    assert parse_command("体重榜 5").limit == 5
+    assert parse_command("体重排行").limit == 10
+    with pytest.raises(ValueError):
+        parse_command("体重榜 0")
+    assert parse_command("体重榜帮助").action == "help"
 
 
 @pytest.mark.parametrize("text", ["今天想摸鱼", "摸鱼了吗", "看看鱼库", "摸鱼\n签到", "鱼库 2\n摸鱼", "//鱼库"])

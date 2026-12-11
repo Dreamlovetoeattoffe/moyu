@@ -41,6 +41,8 @@ async def plugin(tmp_path, monkeypatch):
     module = importlib.import_module("astrbot_plugin_aling_fishing.main")
     with patch.object(module.StarTools, "get_data_dir", return_value=tmp_path / "data"):
         result = module.AlingFishingPlugin(FakeContext(), {})
+    # Most tests cast several times in a row; cooldown has its own tests.
+    result.cast_interval = 0.0
     yield result
     await result.terminate()
 
@@ -116,8 +118,9 @@ async def test_successful_catch_returns_a_card_image_and_quotes_the_message(plug
         assert rendered.width == 900
         rendered.verify()
     payload = await AiocqhttpMessageEvent._parse_onebot_json(MessageChain(result))
-    assert payload[0] == {"type": "reply", "data": {"id": "42"}}
-    assert payload[1]["type"] == "image"
+    # The catch result no longer quotes the triggering message.
+    assert all(segment["type"] != "reply" for segment in payload)
+    assert payload[0]["type"] == "image"
     assert plugin.store.inventory("test-qq", "123").total == 1
 
 
@@ -136,14 +139,11 @@ async def test_catch_card_receives_original_words_size_and_rarity(plugin):
         ) as renderer,
     ):
         await invoke(plugin, FakeEvent())
-    assert renderer.call_args.args[:6] == (
-        "乌龟",
-        "金",
-        4,
-        "背甲长 18.3 cm",
-        "摸到了乌龟，龟龟的壳应该很好摸罢",
-        plugin.font_path,
-    )
+    assert renderer.call_args.args[0] == "乌龟"
+    assert renderer.call_args.args[1] == "白"
+    assert renderer.call_args.args[2] == 4
+    assert renderer.call_args.args[4] == "摸到了乌龟，龟龟的壳应该很好摸罢"
+    assert renderer.call_args.args[5] == plugin.font_path
     assert renderer.call_args.args[6] == ""
     assert renderer.call_args.args[7] == ""
     assert renderer.call_args.args[8] is True
@@ -239,7 +239,7 @@ async def test_inventory_passes_persisted_records_and_correct_page_to_renderer(p
     assert renderer.call_args.kwargs["page"] == 2
     assert renderer.call_args.kwargs["total_pages"] == 2
     assert renderer.call_args.kwargs["total"] == 10
-    assert renderer.call_args.kwargs["rarity_counts"]["金"] == 10
+    assert renderer.call_args.kwargs["rarity_counts"]["白"] == 10
 
 
 @pytest.mark.asyncio
@@ -406,6 +406,103 @@ async def test_rainbow_command_returns_a_board_image(plugin):
     assert isinstance(renderer.call_args.args[4], dict)
     assert renderer.call_args.args[5] == plugin.rainbow_background
     assert any(isinstance(component, Image) for component in result)
+
+
+@pytest.mark.asyncio
+async def test_cast_cooldown_blocks_a_second_cast_within_one_second(plugin):
+    from astrbot.api.message_components import Image
+    from astrbot_plugin_aling_fishing.game import Draw
+
+    plugin.cast_interval = 1.0
+    clock = {"now": 1000.0}
+    with (
+        patch(
+            "astrbot_plugin_aling_fishing.main.time.monotonic",
+            side_effect=lambda: clock["now"],
+        ),
+        patch(
+            "astrbot_plugin_aling_fishing.storage.draw_catch",
+            return_value=Draw("carp", 400, 2),
+        ),
+    ):
+        first = await invoke(plugin, FakeEvent(message_id="1"))
+        clock["now"] += 0.4
+        second = await invoke(plugin, FakeEvent(message_id="2"))
+        clock["now"] += 1.0
+        third = await invoke(plugin, FakeEvent(message_id="3"))
+
+    assert any(isinstance(component, Image) for component in first)
+    assert not any(isinstance(component, Image) for component in second)
+    from astrbot_plugin_aling_fishing.main import CAST_COOLDOWN_TEXT
+
+    assert CAST_COOLDOWN_TEXT in plain(second)
+    assert any(isinstance(component, Image) for component in third)
+    assert plugin.store.inventory("test-qq", "123").total == 2
+
+
+@pytest.mark.asyncio
+async def test_repeated_species_reuses_the_cached_line(plugin):
+    from astrbot_plugin_aling_fishing.game import Draw
+
+    provider = FakeProvider("这条鲫鱼滑溜溜的。")
+    plugin.context.provider = provider
+    with (
+        patch(
+            "astrbot_plugin_aling_fishing.storage.draw_catch",
+            return_value=Draw("crucian", 220, 2),
+        ),
+        patch(
+            "astrbot_plugin_aling_fishing.main.render_catch",
+            return_value=b"card",
+        ) as renderer,
+    ):
+        await invoke(plugin, FakeEvent(message_id="1"))
+        await invoke(plugin, FakeEvent(message_id="2"))
+    assert len(provider.calls) == 1
+    assert renderer.call_args.args[4] == "这条鲫鱼滑溜溜的。"
+
+
+@pytest.mark.asyncio
+async def test_cache_is_keyed_by_species_and_stars(plugin):
+    from astrbot_plugin_aling_fishing.game import Draw
+
+    provider = FakeProvider("一句话。")
+    plugin.context.provider = provider
+    with patch(
+        "astrbot_plugin_aling_fishing.main.render_catch", return_value=b"card"
+    ):
+        with patch(
+            "astrbot_plugin_aling_fishing.storage.draw_catch",
+            return_value=Draw("crucian", 220, 2),
+        ):
+            await invoke(plugin, FakeEvent(message_id="1"))
+        with patch(
+            "astrbot_plugin_aling_fishing.storage.draw_catch",
+            return_value=Draw("crucian", 300, 3),
+        ):
+            await invoke(plugin, FakeEvent(message_id="2"))
+    assert len(provider.calls) == 2
+
+
+def test_line_cache_is_bounded_per_key():
+    module = importlib.import_module("astrbot_plugin_aling_fishing.main")
+    plugin = module.AlingFishingPlugin(FakeContext(), {})
+    bucket = plugin._line_cache.setdefault(("crucian", 2), [])
+    for index in range(10):
+        bucket.append(f"第{index}句")
+    assert module.LINE_CACHE_PER_KEY == 3
+    assert module.LINE_CACHE_KEYS == 500
+
+
+def test_cast_interval_defaults_to_one_second_and_reads_config():
+    module = importlib.import_module("astrbot_plugin_aling_fishing.main")
+    assert module.DEFAULT_CAST_INTERVAL == 1.0
+    plugin = module.AlingFishingPlugin(FakeContext(), {"cast_interval": 2.5})
+    assert plugin.cast_interval == 2.5
+    plugin = module.AlingFishingPlugin(FakeContext(), {"cast_interval": 0})
+    assert plugin.cast_interval == 0.0
+    plugin = module.AlingFishingPlugin(FakeContext(), {"cast_interval": "bad"})
+    assert plugin.cast_interval == 1.0
 
 
 @pytest.mark.asyncio

@@ -15,6 +15,7 @@ FONT_CANDIDATES = (
     Path("/System/Library/Fonts/PingFang.ttc"),
 )
 MAX_RECORDS = 20
+MAX_STARS = 8
 MAX_IMAGE_HEIGHT = 2400
 MAX_PNG_BYTES = 2 * 1024 * 1024
 WIDTH = 1120
@@ -393,17 +394,20 @@ def _card(image, draw, record, x, y, width, fonts, cover=None, avatar=None, plat
         anchor="lt",
     )
     _badge(draw, (x + width - 86, y + 20, x + width - 17, y + 53), rarity, fonts[18])
-    stars = min(max(int(record.get("stars", 1)), 1), 5)
-    for index in range(5):
+    stars = min(max(int(record.get("stars", 1)), 1), MAX_STARS)
+    for index in range(MAX_STARS):
         _star(
             draw,
-            (text_left + 9 + index * 21, y + 68),
-            8,
+            (text_left + 9 + index * 17, y + 68),
+            7,
             "#e4b153" if index < stars else ("#3f8fb8" if on_color else "#e1ebee"),
         )
     size = display_name(
         record.get("size_text", "收藏品 · 不计尺寸"), "收藏品 · 不计尺寸"
     )
+    weight = display_name(record.get("weight_text", ""), "")
+    if weight:
+        size = f"{size} · {weight}"
     draw.text(
         (text_left, y + 86),
         _fit(draw, size, fonts[21], width - 132),
@@ -605,7 +609,7 @@ def render_catch(
     theme = CATCH_THEMES.get(str(rarity))
     rarity = str(rarity) if theme else "白"
     base, accent, soft = CATCH_THEMES[rarity]
-    stars = min(max(int(stars), 1), 5)
+    stars = min(max(int(stars), 1), MAX_STARS)
     size = display_name(size_text, "收藏品 · 不计尺寸")
     body = str(reply_text or "").strip() or label
     try:
@@ -747,19 +751,13 @@ def render_catch(
             fill="#ffffff",
             anchor="lm",
         )
-        draw.text(
-            (CATCH_WIDTH - MARGIN - 30, chip_top + 52),
-            f"{stars}/5",
-            font=fonts[24],
-            fill="#fff3d6",
-            anchor="rm",
-        )
-        for index in range(5):
+        # Only the stars actually earned are drawn; the cap stays hidden.
+        for index in range(stars):
             _star(
                 draw,
-                (CATCH_WIDTH - MARGIN - 78 - index * 34, chip_top + 82),
-                11,
-                "#fff3d6" if index < stars else "#ffffff80",
+                (CATCH_WIDTH - MARGIN - 48 - index * 32, chip_top + 52),
+                12,
+                "#fff3d6",
             )
     if not photo:
         draw.rounded_rectangle(
@@ -984,6 +982,195 @@ def render_rainbow_board(
     draw.text(
         (MARGIN + 24, footer_top + 52),
         "同平台账号跨群共享；发「炫彩排行 20」可指定人数",
+        font=fonts[18],
+        fill=MUTED,
+        anchor="lt",
+    )
+    buffer = BytesIO()
+    image.convert("RGB").save(buffer, format="PNG", optimize=True)
+    data = buffer.getvalue()
+    if len(data) > MAX_PNG_BYTES:
+        raise ValueError("排行榜图片超过文件大小上限。")
+    return data
+
+
+def render_weight_board(
+    platform_label,
+    board,
+    viewer_name,
+    font_path="",
+    species_names=None,
+    background_path="",
+) -> bytes:
+    """Draw the heaviest-catch leaderboard: one fish per player."""
+    names = species_names or {}
+    top = board.get("top") or []
+    if len(top) > 50:
+        raise ValueError("排行榜最多 50 人。")
+    font_file = str(find_font(font_path))
+    fonts = {
+        size: ImageFont.truetype(font_file, size)
+        for size in (18, 20, 22, 24, 26, 30, 34, 40, 48)
+    }
+    measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    row_width = WIDTH - 2 * MARGIN - 60
+    rows = []
+    top_pad = 250
+    y = top_pad
+    for entry in top:
+        label = display_name(entry.get("nickname") or entry.get("user_id"), "摸鱼人")
+        fish = names.get(entry.get("species_key"), entry.get("species_key") or "未知")
+        detail = f"{fish} · {entry.get('size_text', '')}"
+        detail_lines = _wrap(measure, detail, fonts[20], row_width - 150)
+        height = 78 + len(detail_lines) * 30
+        rows.append((entry, y, height, label, detail_lines))
+        y += height + 12
+    empty_height = 180 if not top else 0
+    footer_top = y + 8
+    height = footer_top + 96 + 26
+    if height > MAX_IMAGE_HEIGHT:
+        raise ValueError("排行榜图片超过尺寸上限。")
+
+    image = Image.new("RGBA", (WIDTH, height), (253, 246, 249, 255))
+    draw = ImageDraw.Draw(image, "RGBA")
+    backdrop = _load_backdrop(background_path, WIDTH, height)
+    photo = backdrop is not None
+    if photo:
+        image.alpha_composite(backdrop.convert("RGBA"))
+        image.alpha_composite(Image.new("RGBA", (WIDTH, height), (255, 255, 255, 132)))
+        draw = ImageDraw.Draw(image, "RGBA")
+    else:
+        for line_y in range(210):
+            progress = line_y / 209
+            color = tuple(
+                round(start + (end - start) * progress)
+                for start, end in zip(getrgb("#e8f1fb"), (255, 255, 255), strict=True)
+            )
+            draw.line((0, line_y, WIDTH, line_y), fill=color)
+    outline = {"stroke_width": 2, "stroke_fill": "#ffffff"} if photo else {}
+    draw.rectangle((0, 0, WIDTH, 6), fill="#3f86cc")
+    for index, color in enumerate(("#3f86cc", "#5f9fdc", "#63c2a8", "#7f56c9")):
+        draw.rectangle((index * WIDTH / 4, 0, (index + 1) * WIDTH / 4, 6), fill=color)
+    draw.text(
+        (MARGIN, 34),
+        "ALING'S HEAVIEST CATCH",
+        font=fonts[18],
+        fill="#3f6f9c",
+        anchor="lt",
+        **outline,
+    )
+    draw.text(
+        (MARGIN - 4, 62),
+        "体重榜",
+        font=fonts[48],
+        fill=INK,
+        anchor="lt",
+        **outline,
+    )
+    draw.text(
+        (MARGIN, 132),
+        f"平台：{display_name(platform_label, '未知平台')}",
+        font=fonts[22],
+        fill="#55687d",
+        anchor="lt",
+        **outline,
+    )
+    draw.text(
+        (MARGIN, 168),
+        f"共 {board.get('total_players', 0)} 人上榜 · 每人只显示最重的一条",
+        font=fonts[20],
+        fill=MUTED,
+        anchor="lt",
+        **outline,
+    )
+    if not top:
+        draw.rounded_rectangle(
+            (MARGIN, top_pad, WIDTH - MARGIN, top_pad + empty_height),
+            radius=22,
+            fill=(255, 255, 255, 236) if photo else "#ffffff",
+            outline="#cfe0f0",
+        )
+        draw.text(
+            (WIDTH / 2, top_pad + 52),
+            "还没有人体重上榜",
+            font=fonts[30],
+            fill=INK,
+            anchor="mt",
+        )
+        draw.text(
+            (WIDTH / 2, top_pad + 104),
+            "发「摸鱼」钓一条大的，第一名等你来拿",
+            font=fonts[22],
+            fill=MUTED,
+            anchor="mt",
+        )
+    for entry, row_y, row_height, label, detail_lines in rows:
+        highlight = label == viewer_name and viewer_name
+        row_fill = "#eef6ff" if highlight else "#ffffff"
+        if photo:
+            row_fill = (238, 246, 255, 240) if highlight else (255, 255, 255, 236)
+        draw.rounded_rectangle(
+            (MARGIN, row_y, WIDTH - MARGIN, row_y + row_height),
+            radius=20,
+            fill=row_fill,
+            outline="#cfe0f0",
+        )
+        badge_color = RAINBOW[min(entry.get("rank", 1) - 1, len(RAINBOW) - 1)]
+        draw.ellipse(
+            (MARGIN + 18, row_y + 20, MARGIN + 66, row_y + 68), fill=badge_color
+        )
+        draw.text(
+            (MARGIN + 42, row_y + 44),
+            str(entry.get("rank", "-")),
+            font=fonts[24],
+            fill="#ffffff",
+            anchor="mm",
+        )
+        draw.text(
+            (MARGIN + 84, row_y + 18),
+            _fit(draw, label, fonts[26], 360),
+            font=fonts[26],
+            fill=INK,
+            anchor="lt",
+        )
+        draw.text(
+            (WIDTH - MARGIN - 20, row_y + 20),
+            entry.get("weight_text", ""),
+            font=fonts[26],
+            fill="#1f5c8f",
+            anchor="rt",
+        )
+        text_y = row_y + 58
+        for line in detail_lines:
+            draw.text(
+                (MARGIN + 84, text_y), line, font=fonts[20], fill="#55687d", anchor="lt"
+            )
+            text_y += 30
+    draw.rounded_rectangle(
+        (MARGIN, footer_top, WIDTH - MARGIN, footer_top + 88),
+        radius=20,
+        fill=(255, 255, 255, 236) if photo else "#ffffff",
+        outline="#cfe0f0",
+    )
+    viewer = board.get("viewer")
+    if viewer:
+        mine = (
+            f"你：第 {board.get('viewer_rank')} 名 · "
+            f"{names.get(viewer.get('species_key'), viewer.get('species_key') or '')}"
+            f" {viewer.get('weight_text', '')}"
+        )
+    else:
+        mine = "你：还没上体重榜，去钓一条大的吧"
+    draw.text(
+        (MARGIN + 24, footer_top + 18),
+        _fit(draw, mine, fonts[24], WIDTH - 2 * MARGIN - 48),
+        font=fonts[24],
+        fill=INK,
+        anchor="lt",
+    )
+    draw.text(
+        (MARGIN + 24, footer_top + 52),
+        "按单条最重排序；发「体重榜 20」可指定人数",
         font=fonts[18],
         fill=MUTED,
         anchor="lt",

@@ -3,7 +3,10 @@
 import asyncio
 import random
 import secrets
+import time
+import traceback
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api import message_components as Comp
@@ -17,6 +20,7 @@ from .game import (
     PAGE_SIZE,
     SPECIES,
     format_size,
+    format_weight,
     help_sections,
     parse_command,
     style_examples,
@@ -26,6 +30,7 @@ from .rendering import (
     render_help,
     render_inventory,
     render_rainbow_board,
+    render_weight_board,
 )
 from .storage import FishingStore
 
@@ -39,6 +44,10 @@ DEFAULT_RAINBOW_BACKGROUND = (
     r"C:\Users\Administrator\Pictures\D20F9859D8B5A6D9F3A1A78C181C6229.jpg"
 )
 DEFAULT_BUN_BACKGROUND = "#66ccff"
+DEFAULT_CAST_INTERVAL = 1.0
+CAST_COOLDOWN_TEXT = "摸太快啦，一秒只能摸一次，喘口气再来~"
+LINE_CACHE_PER_KEY = 3
+LINE_CACHE_KEYS = 500
 
 
 def _style_prompt():
@@ -90,7 +99,7 @@ class AlingFishingPlugin(Star):
         backdrop = config.get("catch_background_path", DEFAULT_EGG_IMAGE)
         self.catch_background = "" if backdrop is None else str(backdrop).strip()
         self.use_llm_description = bool(config.get("use_llm_description", True))
-        self.llm_timeout = float(config.get("llm_description_timeout", 20))
+        self.llm_timeout = float(config.get("llm_description_timeout", 4))
         rainbow = config.get("rainbow_background_path", DEFAULT_RAINBOW_BACKGROUND)
         self.rainbow_background = "" if rainbow is None else str(rainbow).strip()
         self.store = FishingStore(
@@ -100,6 +109,12 @@ class AlingFishingPlugin(Star):
         self._initialize_lock = asyncio.Lock()
         self._terminated = False
         self._tasks: set[asyncio.Task] = set()
+        try:
+            self.cast_interval = max(0.0, float(config.get("cast_interval", 1)))
+        except (TypeError, ValueError):
+            self.cast_interval = DEFAULT_CAST_INTERVAL
+        self._last_cast: dict[tuple[str, str], float] = {}
+        self._line_cache: dict[tuple[str, int], list[str]] = {}
 
     async def _run(self, operation, *args, **kwargs):
         if self._terminated:
@@ -132,10 +147,10 @@ class AlingFishingPlugin(Star):
                 self._tasks.clear()
 
     @staticmethod
-    def _reply(event: AstrMessageEvent, text="", image=None):
+    def _reply(event: AstrMessageEvent, text="", image=None, quote=True):
         components = []
         message_id = getattr(event.message_obj, "message_id", None)
-        if message_id is not None and str(message_id):
+        if quote and message_id is not None and str(message_id):
             components.append(_ReplyById(id=str(message_id)))
         if text:
             components.append(Comp.Plain(text))
@@ -147,7 +162,18 @@ class AlingFishingPlugin(Star):
         """Ask the session LLM for one short line; empty string on any failure."""
         if not self.use_llm_description:
             return ""
-        provider = self.context.get_using_provider(umo=event.unified_msg_origin)
+        cache_key = (species.key, int(rarity.stars or 0))
+        cached = self._line_cache.get(cache_key)
+        if cached:
+            line = random.choice(cached)
+            cached.remove(line)
+            cached.append(line)
+            return line
+        try:
+            provider = self.context.get_using_provider(umo=event.unified_msg_origin)
+        except Exception:
+            logger.warning("阿绫摸鱼：当前会话没有可用的对话模型，改用内置文案")
+            return ""
         if provider is None:
             return ""
         prompt = (
@@ -166,8 +192,14 @@ class AlingFishingPlugin(Star):
         raw = str(getattr(response, "completion_text", "") or "")
         lines = [" ".join(line.split()) for line in raw.splitlines()]
         text = "\n".join(line for line in lines if line)[:80]
-        text = text.strip("\"'“”‘’ ")
-        return text[:80]
+        text = text.strip("\"'“”‘’ ")[:80]
+        if text:
+            bucket = self._line_cache.setdefault(cache_key, [])
+            bucket.append(text)
+            del bucket[:-LINE_CACHE_PER_KEY]
+            if len(self._line_cache) > LINE_CACHE_KEYS:
+                self._line_cache.pop(next(iter(self._line_cache)))
+        return text
 
     @staticmethod
     def _sender_names(event):
@@ -185,12 +217,53 @@ class AlingFishingPlugin(Star):
     def _group_id(event):
         return str(getattr(event.message_obj, "group_id", "") or "")
 
+    def _throttled(self, platform, user_id):
+        """True when this user already cast within the cooldown window."""
+        if self.cast_interval <= 0:
+            return False
+        key = (platform, user_id)
+        now = time.monotonic()
+        last = self._last_cast.get(key)
+        if last is not None and now - last < self.cast_interval:
+            return True
+        self._last_cast[key] = now
+        if len(self._last_cast) > 5000:
+            cutoff = now - 60
+            self._last_cast = {
+                key: stamp for key, stamp in self._last_cast.items() if stamp >= cutoff
+            }
+        return False
+
+    def _log_failure(self):
+        """Append the traceback to the first writable location we can find."""
+        text = (
+            f"[{datetime.now(BEIJING).isoformat(timespec='seconds')}]\n"
+            f"{traceback.format_exc()}\n"
+        )
+        candidates = [self.store.path.with_name("last_error.log")]
+        try:
+            candidates.append(StarTools.get_data_dir(PLUGIN_NAME) / "last_error.log")
+        except Exception:
+            pass
+        candidates.append(Path(__file__).resolve().parent / "last_error.log")
+        for path in candidates:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as handle:
+                    handle.write(text)
+                return str(path)
+            except Exception:
+                continue
+        return ""
+
     async def _catch_reply(self, event: AstrMessageEvent, draw):
         """Render a fresh catch as a rarity card; misses stay plain text."""
         species, rarity = draw.species, draw.rarity
         if species is None or rarity is None:
-            return self._reply(event, text="什么也没有摸到")
-        size_text = format_size(species, draw.size_mm)
+            return self._reply(event, text="什么也没有摸到", quote=False)
+        size_text = (
+            f"{format_size(species, draw.size_mm)} · {format_weight(draw.weight_g)}"
+        )
         line = species.reply
         if not species.custom_reply:
             line = await self._describe_catch(event, species, size_text, rarity) or line
@@ -210,7 +283,7 @@ class AlingFishingPlugin(Star):
             self.bun_background if species.key == "bun" else "",
             species.key != "bun",
         )
-        return self._reply(event, image=image)
+        return self._reply(event, image=image, quote=False)
 
     @filter.regex(COMMAND_PATTERN, priority=100)
     async def handle_command(self, event: AstrMessageEvent):
@@ -250,18 +323,23 @@ class AlingFishingPlugin(Star):
                         else f"event:{secrets.token_hex(16)}"
                     )
                     qq_name, card = self._sender_names(event)
-                    cast = await self._run(
-                        self.store.cast,
-                        platform,
-                        user_id,
-                        event_key,
-                        datetime.now(BEIJING),
-                        None,
-                        qq_name,
-                        self._group_id(event),
-                        card,
-                    )
-                    result = await self._catch_reply(event, cast.draw)
+                    if self._throttled(platform, user_id):
+                        result = self._reply(
+                            event, text=CAST_COOLDOWN_TEXT, quote=False
+                        )
+                    else:
+                        cast = await self._run(
+                            self.store.cast,
+                            platform,
+                            user_id,
+                            event_key,
+                            datetime.now(BEIJING),
+                            None,
+                            qq_name,
+                            self._group_id(event),
+                            card,
+                        )
+                        result = await self._catch_reply(event, cast.draw)
                 elif command.action == "rainbow":
                     board = await self._run(
                         self.store.rainbow_board,
@@ -273,6 +351,25 @@ class AlingFishingPlugin(Star):
                     names = {species.key: species.name for species in SPECIES}
                     image = await self._run(
                         render_rainbow_board,
+                        event.get_platform_name() or platform,
+                        board,
+                        str(event.get_sender_name() or user_id),
+                        self.font_path,
+                        names,
+                        self.rainbow_background,
+                    )
+                    result = self._reply(event, image=image)
+                elif command.action == "weight":
+                    board = await self._run(
+                        self.store.weight_board,
+                        platform,
+                        user_id,
+                        command.limit,
+                        self._group_id(event),
+                    )
+                    names = {species.key: species.name for species in SPECIES}
+                    image = await self._run(
+                        render_weight_board,
                         event.get_platform_name() or platform,
                         board,
                         str(event.get_sender_name() or user_id),
@@ -307,10 +404,15 @@ class AlingFishingPlugin(Star):
                     result = self._reply(event, image=image)
         except ValueError as exc:
             result = self._reply(event, text=str(exc))
-        except Exception:
+        except Exception as exc:
             logger.exception("阿绫摸鱼处理失败")
+            self._log_failure()
             result = self._reply(
-                event, text="鱼篓暂时卡住了，稍后再试一次吧；已保存的收藏不会丢失"
+                event,
+                text=(
+                    f"鱼篓暂时卡住了（{type(exc).__name__}），稍后再试一次吧；"
+                    "已保存的收藏不会丢失"
+                ),
             )
         yield result
         # Yield before stopping so the response stage sends the result.

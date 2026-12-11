@@ -26,21 +26,27 @@ def cast_with(store, platform, user, event_key, draw, when=NOW):
 
 
 def test_catches_survive_new_store_and_misses_never_enter_inventory(store):
-    caught = cast_with(store, "qq", "123", "message:a", Draw("grass_carp", 600, 4))
+    caught = cast_with(store, "qq", "123", "message:a", Draw("grass_carp", 600, 3))
     cast_with(store, "qq", "123", "message:b", Draw())
     reopened = FishingStore(store.path)
     reopened.initialize()
     inventory = reopened.inventory("qq", "123")
     assert inventory.total == 1
-    assert inventory.records == (caught,)
+    stored = inventory.records[0]
+    assert stored.id == caught.id
+    assert stored.draw.species_key == "grass_carp"
+    assert stored.draw.size_mm == 600
+    assert stored.draw.rarity_stars == 3
+    assert stored.draw.weight_g and stored.draw.weight_g > 0
     assert inventory.species_count == 1
-    assert inventory.rarity_counts == {"白": 0, "蓝": 0, "紫": 0, "金": 1, "炫彩": 0}
+    assert inventory.rarity_counts == {"白": 1, "蓝": 0, "紫": 0, "金": 0, "炫彩": 0}
     assert caught.as_card(timezone(timedelta(hours=8))) == {
         "id": caught.id,
         "name": "草鱼",
-        "rarity": "金",
-        "stars": 4,
+        "rarity": "白",
+        "stars": 3,
         "size_text": "体长 60.0 cm",
+        "weight_text": "3.02 kg",
         "caught_at": "2026-12-10 04:07",
     }
 
@@ -153,18 +159,18 @@ def test_rainbow_board_ranks_players_and_lists_their_species(store):
         ):
             store.cast("qq", user, key, NOW, nickname=nickname)
 
-    add("1", "a1", Draw("whale_shark", 9000, 5), "阿绫")
-    add("1", "a2", Draw("oarfish", 5000, 5), "阿绫")
-    add("2", "b1", Draw("basking_shark", 7000, 5), "天依")
+    add("1", "a1", Draw("tuna", 900, 5), "阿绫")
+    add("1", "a2", Draw("bluefin_tuna", 2000, 6), "阿绫")
+    add("2", "b1", Draw("tuna", 800, 5), "天依")
     add("2", "b2", Draw("carp", 500, 2), "天依")
     add("3", "c1", Draw("tuna", 900, 3), "路人")
 
     board = store.rainbow_board("qq", "2", 10)
-    assert board["total_players"] == 2
-    assert [entry["user_id"] for entry in board["top"]] == ["1", "2"]
+    assert board["total_players"] == 3
+    assert [entry["user_id"] for entry in board["top"]] == ["1", "2", "3"]
     assert board["top"][0]["total"] == 2
     assert board["top"][0]["nickname"] == "阿绫"
-    assert board["top"][0]["species"] == [("oarfish", 1), ("whale_shark", 1)]
+    assert board["top"][0]["species"] == [("bluefin_tuna", 1), ("tuna", 1)]
     assert board["viewer"]["total"] == 1
     assert board["viewer_rank"] == 2
     assert board["top"][1]["nickname"] == "天依"
@@ -172,7 +178,7 @@ def test_rainbow_board_ranks_players_and_lists_their_species(store):
 
 def test_rainbow_board_limits_and_empty_and_unknown_viewer(store):
     for index in range(12):
-        cast_with(store, "qq", str(index), f"k{index}", Draw("whale_shark", 8000, 5))
+        cast_with(store, "qq", str(index), f"k{index}", Draw("tuna", 900, 5))
     board = store.rainbow_board("qq", "nobody", 5)
     assert len(board["top"]) == 5
     assert board["total_players"] == 12
@@ -187,7 +193,7 @@ def test_rainbow_board_limits_and_empty_and_unknown_viewer(store):
 
 
 def test_nickname_upsert_keeps_last_non_empty_name(store):
-    cast_with(store, "qq", "9", "n1", Draw("whale_shark", 8000, 5))
+    cast_with(store, "qq", "9", "n1", Draw("tuna", 900, 5))
     store.cast("qq", "9", "n2", NOW, nickname="新名字")
     with patch(
         "astrbot_plugin_aling_fishing.storage.draw_catch",
@@ -205,18 +211,17 @@ def test_inventory_sorts_by_quality_then_stars(store):
         ):
             return store.cast("qq", "123", f"k:{key}:{draw.size_mm}", NOW, nickname)
 
-    add("crucian", Draw("crucian", 300, 2))       # 白档 2 星
-    add("whale_shark", Draw("whale_shark", 6000, 5))  # 炫彩档 5 星
-    add("bass", Draw("bass", 600, 2))             # 蓝档 2 星
-    add("bass", Draw("bass", 700, 3))             # 蓝档 3 星
-    add("grouper", Draw("grouper", 800, 4))       # 紫档 4 星
-    add("bass", Draw("bass", 500, 1))             # 蓝档 1 星
+    add("crucian", Draw("crucian", 300, 2))  # 白档
+    add("tuna", Draw("tuna", 900, 5))  # 炫彩档
+    add("bass", Draw("bass", 600, 2))  # 蓝档
+    add("bass", Draw("bass", 700, 3))  # 蓝档
+    add("grouper", Draw("grouper", 800, 4))  # 紫档
+    add("bass", Draw("bass", 500, 1))  # 蓝档
 
     order = [cast.draw.species_key for cast in store.inventory("qq", "123").records]
-    assert order == ["whale_shark", "grouper", "bass", "bass", "bass", "crucian"]
+    assert order == ["tuna", "grouper", "bass", "bass", "bass", "crucian"]
     stars = [cast.draw.rarity_stars for cast in store.inventory("qq", "123").records]
     assert stars == [5, 4, 3, 2, 1, 2]
-    # Same species, same stars: the bigger one comes first.
     keys = [(cast.draw.species_key, cast.draw.size_mm) for cast in store.inventory("qq", "123").records]
     assert keys[2] == ("bass", 700) and keys[3] == ("bass", 600)
 
@@ -236,8 +241,8 @@ def test_board_shows_group_card_inside_the_group_and_qq_name_outside(store):
                 card=card,
             )
 
-    add("1", "a1", Draw("whale_shark", 9000, 5), "QQ阿绫", "100", "群里的阿绫")
-    add("2", "b1", Draw("oarfish", 5000, 5), "QQ天依", "200", "别的群的天依")
+    add("1", "a1", Draw("tuna", 900, 5), "QQ阿绫", "100", "群里的阿绫")
+    add("2", "b1", Draw("bluefin_tuna", 2000, 6), "QQ天依", "200", "别的群的天依")
 
     inside = store.rainbow_board("qq", "1", 10, group_id="100")
     names = {entry["user_id"]: entry["nickname"] for entry in inside["top"]}
@@ -273,7 +278,7 @@ def test_players_table_gains_qq_nickname_column_on_old_database(tmp_path):
     store.initialize()
     with patch(
         "astrbot_plugin_aling_fishing.storage.draw_catch",
-        return_value=Draw("whale_shark", 9000, 5),
+        return_value=Draw("tuna", 900, 5),
     ):
         store.cast("qq", "1", "k1", NOW, nickname="新名字")
     columns = {
@@ -282,6 +287,131 @@ def test_players_table_gains_qq_nickname_column_on_old_database(tmp_path):
     assert "qq_nickname" in columns
     board = store.rainbow_board("qq", "1", 10)
     assert board["top"][0]["nickname"] == "新名字"
+
+
+def test_rainbow_board_only_counts_rainbow_quality(store):
+    """Only 金枪鱼 / 蓝鳍金枪鱼 / 两个隐藏款 count; other five-star fish do not."""
+
+    def add(user, key, draw, nickname=""):
+        with patch(
+            "astrbot_plugin_aling_fishing.storage.draw_catch", return_value=draw
+        ):
+            store.cast("qq", user, key, NOW, nickname=nickname)
+
+    add("1", "a1", Draw("carp", 600, 5), "五星鲤鱼")
+    add("1", "a2", Draw("whale_shark", 9000, 8), "五星鲤鱼")
+    add("1", "a3", Draw("tuna", 900, 5), "五星鲤鱼")
+    add("2", "b1", Draw("bluefin_tuna", 2000, 7), "蓝鳍")
+
+    board = store.rainbow_board("qq", "1", 10)
+    assert board["total_players"] == 2
+    assert board["top"][0]["nickname"] == "五星鲤鱼"
+    assert board["top"][0]["total"] == 1
+    assert board["top"][0]["species"] == [("tuna", 1)]
+    assert board["top"][1]["nickname"] == "蓝鳍"
+
+
+def test_rainbow_board_ties_share_rank_and_earlier_winner_comes_first(store):
+    from datetime import timedelta
+
+    def add(user, key, when, nickname):
+        with patch(
+            "astrbot_plugin_aling_fishing.storage.draw_catch",
+            return_value=Draw("bluefin_tuna", 2000, 8, 1_000_000),
+        ):
+            store.cast("qq", user, key, when, nickname=nickname)
+
+    early = NOW
+    late = NOW + timedelta(hours=2)
+    add("1", "a1", early, "先到")
+    add("2", "b1", late, "后到")
+    add("3", "c1", late + timedelta(hours=1), "更晚")
+
+    board = store.rainbow_board("qq", "3", 10)
+    ranks = {entry["nickname"]: entry["rank"] for entry in board["top"]}
+    assert ranks == {"先到": 1, "后到": 1, "更晚": 1}
+    assert [entry["nickname"] for entry in board["top"]] == ["先到", "后到", "更晚"]
+
+    add("2", "b2", late + timedelta(minutes=5), "后到")
+    board = store.rainbow_board("qq", "3", 10)
+    assert [(e["nickname"], e["rank"]) for e in board["top"]] == [
+        ("后到", 1),
+        ("先到", 2),
+        ("更晚", 2),
+    ]
+
+
+def test_weight_board_keeps_only_the_heaviest_fish_per_player(store):
+    def add(user, key, draw, when=NOW, nickname=""):
+        with patch(
+            "astrbot_plugin_aling_fishing.storage.draw_catch", return_value=draw
+        ):
+            store.cast("qq", user, key, when, nickname=nickname)
+
+    add("1", "a1", Draw("carp", 400, 2, 1_500), nickname="阿绫")
+    add("1", "a2", Draw("whale_shark", 9000, 8, 12_000_000), nickname="阿绫")
+    add("1", "a3", Draw("crucian", 200, 1, 300), nickname="阿绫")
+    add("2", "b1", Draw("tuna", 1500, 4, 300_000), nickname="天依")
+
+    board = store.weight_board("qq", "1", 10)
+    assert [entry["user_id"] for entry in board["top"]] == ["1", "2"]
+    mine = board["top"][0]
+    assert mine["species_key"] == "whale_shark"
+    assert mine["weight_g"] == 12_000_000
+    assert "吨" in mine["weight_text"]
+    assert mine["rank"] == 1 and board["top"][1]["rank"] == 2
+    assert board["viewer"]["species_key"] == "whale_shark"
+    assert board["viewer_rank"] == 1
+
+    assert store.weight_board("qq", "nobody", 10)["viewer"] is None
+    assert store.weight_board("other", "1", 10)["total_players"] == 0
+
+
+def test_cast_retries_when_the_database_is_locked(store):
+    import sqlite3
+
+    calls = {"n": 0}
+    original = store._cast_once
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise sqlite3.OperationalError("database is locked")
+        return original(*args, **kwargs)
+
+    store._cast_once = flaky
+    with patch(
+        "astrbot_plugin_aling_fishing.storage.time.sleep", return_value=None
+    ) as sleeper:
+        cast = store.cast("qq", "123", "lock:1", NOW, nickname="阿绫")
+    assert calls["n"] == 3
+    assert sleeper.call_count == 2
+    assert cast.draw.species_key
+    assert store.inventory("qq", "123").total == 1
+
+
+def test_cast_gives_up_after_repeated_locks(store):
+    import sqlite3
+
+    def always_locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    store._cast_once = always_locked
+    with patch("astrbot_plugin_aling_fishing.storage.time.sleep", return_value=None):
+        with pytest.raises(sqlite3.OperationalError):
+            store.cast("qq", "123", "lock:2", NOW)
+    assert store.inventory("qq", "123").total == 0
+
+
+def test_cast_does_not_retry_other_sql_errors(store):
+    import sqlite3
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("no such table: nope")
+
+    store._cast_once = broken
+    with pytest.raises(sqlite3.OperationalError):
+        store.cast("qq", "123", "lock:3", NOW)
 
 
 def test_legacy_roll_table_is_migrated_once(tmp_path):
